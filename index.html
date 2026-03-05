@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Fortnite 2D Battle Royale - Spectator</title>
+    <title>Fortnite lmao</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { 
@@ -72,6 +72,7 @@
         .ai-count { color: #ff6600; }
         .winner { color: #ffd700; font-size: 24px; animation: pulse 1s infinite; }
         @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+        .player-bot { color: #00ff88; font-weight: bold; }
     </style>
 </head>
 <body>
@@ -123,7 +124,6 @@
         const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4YXNidWhjbmhkeGVqbHNscHZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIwNDk5MDcsImV4cCI6MjA4NzYyNTkwN30.VadxdcmtBDolSZjMJ60EU1lGi9SlmArV1M-4lQZGafU';
         const WORLD_SIZE = 2000;
         const ADMIN_PASSWORD = 'storm123';
-        const NUM_BOTS = 25;
 
         // Drop zones
         const DROP_ZONES = {
@@ -136,7 +136,7 @@
         };
 
         // Game state
-        let supabase, gameState = { started: false, winner: null, bots: [] };
+        let supabase, gameState = { started: false, winner: null, bots: [], players: [] };
         let camera = { x: 1000, y: 1000 };
         let isAdmin = false;
         let playerData = null;
@@ -196,29 +196,28 @@
         }
 
         async function startBattle() {
-            // Clear old data
-            await supabase.from('lobby').delete().gt('joined_at', new Date(Date.now() - 60000));
+            // Get all players from database
+            const { data: players } = await supabase.from('lobby').select('*');
+            gameState.players = players || [];
             
-            // Start game
-            gameState.started = true;
-            spawnBots();
-            updateStatus('⚔️ BATTLE STARTED! AIs fighting...');
-            document.getElementById('startGameBtn').style.display = 'none';
-        }
-
-        function spawnBots() {
+            // Spawn 1 bot per player at their exact spawn point
             gameState.bots = [];
-            for (let i = 0; i < NUM_BOTS; i++) {
+            players.forEach((player) => {
                 gameState.bots.push({
-                    id: `bot${i}`,
-                    name: `Bot-${i+1}`,
-                    x: Math.random() * WORLD_SIZE,
-                    y: Math.random() * WORLD_SIZE,
+                    id: `bot_${player.id}`,
+                    name: `${player.username}'s Bot`,
+                    username: player.username,  // Link to owner
+                    x: player.x,
+                    y: player.y,
                     health: 100,
                     alive: true,
                     lastShot: 0
                 });
-            }
+            });
+            
+            gameState.started = true;
+            updateStatus(`⚔️ BATTLE STARTED! ${gameState.bots.length} bots fighting...`);
+            document.getElementById('startGameBtn').style.display = 'none';
         }
 
         function initRealtime() {
@@ -227,9 +226,20 @@
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'lobby' }, payload => {
                     if (payload.eventType === 'INSERT' && payload.new.is_player) {
                         updateStatus(`👥 ${payload.new.username} joined`);
+                        checkStartButton();
                     }
                 })
                 .subscribe();
+        }
+
+        function checkStartButton() {
+            if (isAdmin) {
+                supabase.from('lobby').select('id').then(({ data }) => {
+                    if (data && data.length >= 1) {
+                        document.getElementById('startGameBtn').style.display = 'block';
+                    }
+                });
+            }
         }
 
         function initCanvas() {
@@ -239,31 +249,29 @@
             canvas.height = window.innerHeight;
 
             function gameLoop() {
-                // Clear with slight fade
                 ctx.fillStyle = 'rgba(0,0,0,0.1)';
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
                 
-                // Smooth camera (center of action)
+                // Camera follows battle center
                 if (gameState.bots.length > 0) {
-                    const avgX = gameState.bots.reduce((sum, b) => sum + b.x, 0) / gameState.bots.length;
-                    const avgY = gameState.bots.reduce((sum, b) => sum + b.y, 0) / gameState.bots.length;
-                    camera.x += (avgX - camera.x) * 0.05;
-                    camera.y += (avgY - camera.y) * 0.05;
+                    const aliveBots = gameState.bots.filter(b => b.alive);
+                    if (aliveBots.length > 0) {
+                        const avgX = aliveBots.reduce((sum, b) => sum + b.x, 0) / aliveBots.length;
+                        const avgY = aliveBots.reduce((sum, b) => sum + b.y, 0) / aliveBots.length;
+                        camera.x += (avgX - camera.x) * 0.05;
+                        camera.y += (avgY - camera.y) * 0.05;
+                    }
                 }
                 
-                // Update bots AI
                 if (gameState.started) {
                     updateBots();
                     checkCollisions();
                 }
                 
-                // Draw all entities
                 drawEntities(ctx);
-                
                 requestAnimationFrame(gameLoop);
             }
             gameLoop();
-            
             updateMinimap();
         }
 
@@ -271,28 +279,25 @@
             gameState.bots.forEach(bot => {
                 if (!bot.alive) return;
                 
-                // Simple AI: wander + chase nearest enemy
                 const nearest = findNearestEnemy(bot);
                 if (nearest && Math.random() < 0.7) {
-                    // Chase
                     bot.x += (nearest.x - bot.x) * 0.02;
                     bot.y += (nearest.y - bot.y) * 0.02;
                 } else {
-                    // Wander
                     bot.x += (Math.random() - 0.5) * 2;
                     bot.y += (Math.random() - 0.5) * 2;
                 }
                 
-                // Shoot nearby enemies
                 if (nearest && distance(bot, nearest) < 150 && Date.now() - bot.lastShot > 1000) {
                     if (Math.random() < 0.3) {
                         nearest.health -= 25;
                         bot.lastShot = Date.now();
-                        if (nearest.health <= 0) nearest.alive = false;
+                        if (nearest.health <= 0) {
+                            nearest.alive = false;
+                        }
                     }
                 }
                 
-                // Keep in bounds
                 bot.x = Math.max(0, Math.min(WORLD_SIZE, bot.x));
                 bot.y = Math.max(0, Math.min(WORLD_SIZE, bot.y));
             });
@@ -302,7 +307,7 @@
             let nearest = null;
             let closestDist = Infinity;
             
-            [...gameState.bots, ...(playerData ? [playerData] : [])].forEach(target => {
+            gameState.bots.forEach(target => {
                 if (target.id === bot.id || !target.alive) return;
                 const dist = distance(bot, target);
                 if (dist < closestDist) {
@@ -323,46 +328,48 @@
         function checkCollisions() {
             const aliveBots = gameState.bots.filter(b => b.alive);
             if (aliveBots.length === 1) {
-                gameState.winner = aliveBots[0].name;
-                updateStatus(`🏆 WINNER: <span class="winner">${gameState.winner}</span>`);
+                gameState.winner = aliveBots[0];
+                updateStatus(`🏆 WINNER: <span class="winner">${gameState.winner.username}</span>'s Bot!`);
             } else if (aliveBots.length === 0) {
                 updateStatus('🤷 All bots eliminated!');
             }
         }
 
         function drawEntities(ctx) {
-            const allEntities = [...gameState.bots, ...(playerData ? [playerData] : [])];
+            const canvas = document.getElementById('gameCanvas');
             
-            allEntities.forEach(entity => {
-                if (!entity.alive) return;
+            gameState.bots.forEach(bot => {
+                if (!bot.alive) return;
                 
-                const screenX = canvas.width/2 + (entity.x - camera.x);
-                const screenY = canvas.height/2 + (entity.y - camera.y);
+                const screenX = canvas.width/2 + (bot.x - camera.x);
+                const screenY = canvas.height/2 + (bot.y - camera.y);
                 
-                if (screenX > -20 && screenX < canvas.width + 20 && 
-                    screenY > -20 && screenY < canvas.height + 20) {
+                if (screenX > -30 && screenX < canvas.width + 30 && 
+                    screenY > -30 && screenY < canvas.height + 30) {
                     
                     // Health bar
                     ctx.fillStyle = 'red';
-                    ctx.fillRect(screenX - 10, screenY - 25, 20, 3);
+                    ctx.fillRect(screenX - 12, screenY - 30, 24, 4);
                     ctx.fillStyle = 'green';
-                    ctx.fillRect(screenX - 10, screenY - 25, 20 * (entity.health / 100), 3);
+                    ctx.fillRect(screenX - 12, screenY - 30, 24 * (bot.health / 100), 4);
                     
-                    // Player/Bot circle
-                    ctx.fillStyle = entity.is_player ? 
-                        (entity.is_admin ? '#ffaa00' : '#00ff88') : '#ff4444';
+                    // Bot circle
+                    ctx.fillStyle = '#ff4444';
                     ctx.beginPath();
-                    ctx.arc(screenX, screenY, entity.is_player ? 10 : 6, 0, Math.PI * 2);
+                    ctx.arc(screenX, screenY, 8, 0, Math.PI * 2);
                     ctx.fill();
                     ctx.strokeStyle = 'white';
                     ctx.lineWidth = 2;
                     ctx.stroke();
                     
-                    // Name
+                    // Bot name WITH username
                     ctx.fillStyle = 'white';
                     ctx.font = 'bold 12px monospace';
                     ctx.textAlign = 'center';
-                    ctx.fillText(entity.username || entity.name, screenX, screenY - 30);
+                    ctx.fillText(bot.name, screenX, screenY - 35);
+                    ctx.font = '10px monospace';
+                    ctx.fillStyle = '#00ff88';
+                    ctx.fillText(`@${bot.username}`, screenX, screenY - 20);
                 }
             });
         }
@@ -372,27 +379,27 @@
             const ctx = minimap.getContext('2d');
             ctx.clearRect(0, 0, 200, 200);
             
-            // World border
             ctx.strokeStyle = '#00ff00';
             ctx.lineWidth = 3;
             ctx.strokeRect(2, 2, 196, 196);
             
-            // Camera view
             const camX = (camera.x / WORLD_SIZE) * 200;
             const camY = (camera.y / WORLD_SIZE) * 200;
             ctx.strokeStyle = 'rgba(0,255,0,0.3)';
             ctx.strokeRect(camX - 60, camY - 40, 120, 80);
             
-            // All entities
-            const allEntities = [...gameState.bots, ...(playerData ? [playerData] : [])];
-            allEntities.forEach(e => {
-                if (e.alive) {
-                    const mx = (e.x / WORLD_SIZE) * 200;
-                    const my = (e.y / WORLD_SIZE) * 200;
-                    ctx.fillStyle = e.is_player ? '#00ff88' : '#ff4444';
+            gameState.bots.forEach(bot => {
+                if (bot.alive) {
+                    const mx = (bot.x / WORLD_SIZE) * 200;
+                    const my = (bot.y / WORLD_SIZE) * 200;
+                    ctx.fillStyle = '#ff4444';
                     ctx.beginPath();
-                    ctx.arc(mx, my, e.is_player ? 4 : 2, 0, Math.PI * 2);
+                    ctx.arc(mx, my, 3, 0, Math.PI * 2);
                     ctx.fill();
+                    ctx.fillStyle = 'white';
+                    ctx.font = '8px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(bot.username[0], mx, my + 3);
                 }
             });
             
@@ -401,15 +408,6 @@
 
         function updateStatus(msg) {
             document.getElementById('status').innerHTML = msg;
-            
-            // Show start button if admin and players joined
-            if (isAdmin) {
-                supabase.from('lobby').select('id').then(({ data }) => {
-                    if (data && data.length >= 1) {
-                        document.getElementById('startGameBtn').style.display = 'block';
-                    }
-                });
-            }
         }
     </script>
 </body>
