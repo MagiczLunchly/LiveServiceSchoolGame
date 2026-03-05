@@ -1,1 +1,417 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Fortnite 2D Battle Royale - Spectator</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            background: #000; 
+            font-family: 'Courier New', monospace; 
+            overflow: hidden;
+            color: white;
+        }
+        #gameContainer {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            background: url('https://imageio.forbes.com/specials-images/imageserve/5da5c985db40260006201a0c/New-Fortnite-Map/0x0.jpg');
+            background-size: cover;
+            background-position: center;
+        }
+        canvas { width: 100%; height: 100%; }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            background: rgba(0,0,0,0.9);
+            padding: 20px;
+            border-radius: 10px;
+            border: 2px solid #00ff00;
+            max-width: 300px;
+        }
+        input, button {
+            width: 100%; padding: 12px; margin: 8px 0;
+            font-family: inherit; font-size: 16px;
+            border: 1px solid #00ff00;
+            background: rgba(0,255,0,0.1);
+            color: white;
+        }
+        button {
+            cursor: pointer;
+            background: linear-gradient(45deg, #00ff00, #00cc00);
+            color: black;
+            font-weight: bold;
+            border: none;
+        }
+        button:hover { background: linear-gradient(45deg, #00cc00, #00aa00); }
+        button:disabled { 
+            background: #666; 
+            cursor: not-allowed; 
+            opacity: 0.5;
+        }
+        #minimap {
+            position: absolute;
+            top: 20px; right: 20px;
+            width: 200px; height: 200px;
+            border: 3px solid #00ff00;
+            background: rgba(0,0,0,0.9);
+            border-radius: 10px;
+        }
+        #status {
+            position: absolute;
+            top: 20px; left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.9);
+            padding: 15px 25px;
+            border-radius: 25px;
+            border: 2px solid #ffaa00;
+            font-size: 18px;
+            font-weight: bold;
+        }
+        .ai-count { color: #ff6600; }
+        .winner { color: #ffd700; font-size: 24px; animation: pulse 1s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas"></canvas>
+        <canvas id="minimap"></canvas>
+        <div id="status">Waiting for admin...</div>
+
+        <!-- Initial Screen -->
+        <div id="initialScreen">
+            <div id="ui">
+                <h2>🟢 BATTLE ROYALE</h2>
+                <p>Fortnite Season X Map</p>
+                <button onclick="showAdminLogin()">🔑 START AS ADMIN</button>
+                <p style="font-size: 12px; margin-top: 20px;">
+                    Players: Enter username + drop spot after admin
+                </p>
+            </div>
+        </div>
+
+        <!-- Admin Login -->
+        <div id="adminLogin" style="display:none;">
+            <div id="ui">
+                <h3>Admin Login</h3>
+                <input type="password" id="adminPass" placeholder="Enter password">
+                <button onclick="loginAdmin()">LOGIN</button>
+                <button onclick="showPlayerJoin()" style="background: #666;">Player</button>
+            </div>
+        </div>
+
+        <!-- Player/Admin Join -->
+        <div id="joinScreen" style="display:none;">
+            <div id="ui">
+                <h3 id="joinTitle">Join Lobby</h3>
+                <input id="usernameInput" placeholder="Username" maxlength="12">
+                <input id="dropSpotInput" placeholder="Drop spot (tilted, retail, pleasant, etc.)">
+                <button onclick="joinGame()">JOIN</button>
+                <div id="startGameBtn" style="display:none; margin-top: 15px;">
+                    <button onclick="startBattle()" style="font-size: 20px;">🚀 START BATTLE</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script>
+        // Config
+        const SUPABASE_URL = 'https://ixasbuhcnhdxejlslpvg.supabase.co';
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml4YXNidWhjbmhkeGVqbHNscHZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIwNDk5MDcsImV4cCI6MjA4NzYyNTkwN30.VadxdcmtBDolSZjMJ60EU1lGi9SlmArV1M-4lQZGafU';
+        const WORLD_SIZE = 2000;
+        const ADMIN_PASSWORD = 'storm123';
+        const NUM_BOTS = 25;
+
+        // Drop zones
+        const DROP_ZONES = {
+            'tilted': {x:1350, y:850}, 'tilted towers': {x:1350, y:850},
+            'retail': {x:650, y:1550}, 'retail row': {x:650, y:1550},
+            'pleasant': {x:1550, y:650}, 'pleasant park': {x:1550, y:650},
+            'salty': {x:1250, y:1400}, 'salty springs': {x:1250, y:1400},
+            'loot': {x:950, y:1050}, 'loot lake': {x:950, y:1050},
+            'wailing': {x:1250, y:200}, 'wailing woods': {x:1250, y:200}
+        };
+
+        // Game state
+        let supabase, gameState = { started: false, winner: null, bots: [] };
+        let camera = { x: 1000, y: 1000 };
+        let isAdmin = false;
+        let playerData = null;
+
+        // Init
+        window.onload = async () => {
+            supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+            initRealtime();
+            initCanvas();
+        };
+
+        function showAdminLogin() {
+            document.getElementById('initialScreen').style.display = 'none';
+            document.getElementById('adminLogin').style.display = 'block';
+        }
+
+        function showPlayerJoin() {
+            document.getElementById('adminLogin').style.display = 'none';
+            document.getElementById('joinScreen').style.display = 'block';
+            document.getElementById('joinTitle').textContent = 'Join as Player';
+        }
+
+        async function loginAdmin() {
+            const pass = document.getElementById('adminPass').value;
+            if (pass === ADMIN_PASSWORD) {
+                isAdmin = true;
+                document.getElementById('adminLogin').style.display = 'none';
+                document.getElementById('joinScreen').style.display = 'block';
+                document.getElementById('joinTitle').textContent = 'Admin Setup';
+            } else {
+                alert('❌ Wrong password!');
+            }
+        }
+
+        function joinGame() {
+            const username = document.getElementById('usernameInput').value.trim();
+            if (!username) return alert('Enter username!');
+            
+            const dropSpot = document.getElementById('dropSpotInput').value.trim().toLowerCase();
+            const spawn = DROP_ZONES[dropSpot] || {
+                x: Math.random() * WORLD_SIZE,
+                y: Math.random() * WORLD_SIZE
+            };
+            
+            playerData = {
+                id: `p${Date.now()}`,
+                username,
+                x: spawn.x,
+                y: spawn.y,
+                is_player: true,
+                is_admin: isAdmin
+            };
+            
+            supabase.from('lobby').insert([playerData]);
+            document.getElementById('joinScreen').style.display = 'none';
+            updateStatus(`✅ ${username} joined at ${dropSpot || 'random'}`);
+        }
+
+        async function startBattle() {
+            // Clear old data
+            await supabase.from('lobby').delete().gt('joined_at', new Date(Date.now() - 60000));
+            
+            // Start game
+            gameState.started = true;
+            spawnBots();
+            updateStatus('⚔️ BATTLE STARTED! AIs fighting...');
+            document.getElementById('startGameBtn').style.display = 'none';
+        }
+
+        function spawnBots() {
+            gameState.bots = [];
+            for (let i = 0; i < NUM_BOTS; i++) {
+                gameState.bots.push({
+                    id: `bot${i}`,
+                    name: `Bot-${i+1}`,
+                    x: Math.random() * WORLD_SIZE,
+                    y: Math.random() * WORLD_SIZE,
+                    health: 100,
+                    alive: true,
+                    lastShot: 0
+                });
+            }
+        }
+
+        function initRealtime() {
+            supabase
+                .channel('lobby')
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'lobby' }, payload => {
+                    if (payload.eventType === 'INSERT' && payload.new.is_player) {
+                        updateStatus(`👥 ${payload.new.username} joined`);
+                    }
+                })
+                .subscribe();
+        }
+
+        function initCanvas() {
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            function gameLoop() {
+                // Clear with slight fade
+                ctx.fillStyle = 'rgba(0,0,0,0.1)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                // Smooth camera (center of action)
+                if (gameState.bots.length > 0) {
+                    const avgX = gameState.bots.reduce((sum, b) => sum + b.x, 0) / gameState.bots.length;
+                    const avgY = gameState.bots.reduce((sum, b) => sum + b.y, 0) / gameState.bots.length;
+                    camera.x += (avgX - camera.x) * 0.05;
+                    camera.y += (avgY - camera.y) * 0.05;
+                }
+                
+                // Update bots AI
+                if (gameState.started) {
+                    updateBots();
+                    checkCollisions();
+                }
+                
+                // Draw all entities
+                drawEntities(ctx);
+                
+                requestAnimationFrame(gameLoop);
+            }
+            gameLoop();
+            
+            updateMinimap();
+        }
+
+        function updateBots() {
+            gameState.bots.forEach(bot => {
+                if (!bot.alive) return;
+                
+                // Simple AI: wander + chase nearest enemy
+                const nearest = findNearestEnemy(bot);
+                if (nearest && Math.random() < 0.7) {
+                    // Chase
+                    bot.x += (nearest.x - bot.x) * 0.02;
+                    bot.y += (nearest.y - bot.y) * 0.02;
+                } else {
+                    // Wander
+                    bot.x += (Math.random() - 0.5) * 2;
+                    bot.y += (Math.random() - 0.5) * 2;
+                }
+                
+                // Shoot nearby enemies
+                if (nearest && distance(bot, nearest) < 150 && Date.now() - bot.lastShot > 1000) {
+                    if (Math.random() < 0.3) {
+                        nearest.health -= 25;
+                        bot.lastShot = Date.now();
+                        if (nearest.health <= 0) nearest.alive = false;
+                    }
+                }
+                
+                // Keep in bounds
+                bot.x = Math.max(0, Math.min(WORLD_SIZE, bot.x));
+                bot.y = Math.max(0, Math.min(WORLD_SIZE, bot.y));
+            });
+        }
+
+        function findNearestEnemy(bot) {
+            let nearest = null;
+            let closestDist = Infinity;
+            
+            [...gameState.bots, ...(playerData ? [playerData] : [])].forEach(target => {
+                if (target.id === bot.id || !target.alive) return;
+                const dist = distance(bot, target);
+                if (dist < closestDist) {
+                    closestDist = dist;
+                    nearest = target;
+                }
+            });
+            
+            return nearest && closestDist < 300 ? nearest : null;
+        }
+
+        function distance(a, b) {
+            const dx = a.x - b.x;
+            const dy = a.y - b.y;
+            return Math.sqrt(dx*dx + dy*dy);
+        }
+
+        function checkCollisions() {
+            const aliveBots = gameState.bots.filter(b => b.alive);
+            if (aliveBots.length === 1) {
+                gameState.winner = aliveBots[0].name;
+                updateStatus(`🏆 WINNER: <span class="winner">${gameState.winner}</span>`);
+            } else if (aliveBots.length === 0) {
+                updateStatus('🤷 All bots eliminated!');
+            }
+        }
+
+        function drawEntities(ctx) {
+            const allEntities = [...gameState.bots, ...(playerData ? [playerData] : [])];
+            
+            allEntities.forEach(entity => {
+                if (!entity.alive) return;
+                
+                const screenX = canvas.width/2 + (entity.x - camera.x);
+                const screenY = canvas.height/2 + (entity.y - camera.y);
+                
+                if (screenX > -20 && screenX < canvas.width + 20 && 
+                    screenY > -20 && screenY < canvas.height + 20) {
+                    
+                    // Health bar
+                    ctx.fillStyle = 'red';
+                    ctx.fillRect(screenX - 10, screenY - 25, 20, 3);
+                    ctx.fillStyle = 'green';
+                    ctx.fillRect(screenX - 10, screenY - 25, 20 * (entity.health / 100), 3);
+                    
+                    // Player/Bot circle
+                    ctx.fillStyle = entity.is_player ? 
+                        (entity.is_admin ? '#ffaa00' : '#00ff88') : '#ff4444';
+                    ctx.beginPath();
+                    ctx.arc(screenX, screenY, entity.is_player ? 10 : 6, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = 'white';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    
+                    // Name
+                    ctx.fillStyle = 'white';
+                    ctx.font = 'bold 12px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(entity.username || entity.name, screenX, screenY - 30);
+                }
+            });
+        }
+
+        function updateMinimap() {
+            const minimap = document.getElementById('minimap');
+            const ctx = minimap.getContext('2d');
+            ctx.clearRect(0, 0, 200, 200);
+            
+            // World border
+            ctx.strokeStyle = '#00ff00';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(2, 2, 196, 196);
+            
+            // Camera view
+            const camX = (camera.x / WORLD_SIZE) * 200;
+            const camY = (camera.y / WORLD_SIZE) * 200;
+            ctx.strokeStyle = 'rgba(0,255,0,0.3)';
+            ctx.strokeRect(camX - 60, camY - 40, 120, 80);
+            
+            // All entities
+            const allEntities = [...gameState.bots, ...(playerData ? [playerData] : [])];
+            allEntities.forEach(e => {
+                if (e.alive) {
+                    const mx = (e.x / WORLD_SIZE) * 200;
+                    const my = (e.y / WORLD_SIZE) * 200;
+                    ctx.fillStyle = e.is_player ? '#00ff88' : '#ff4444';
+                    ctx.beginPath();
+                    ctx.arc(mx, my, e.is_player ? 4 : 2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+            
+            requestAnimationFrame(updateMinimap);
+        }
+
+        function updateStatus(msg) {
+            document.getElementById('status').innerHTML = msg;
+            
+            // Show start button if admin and players joined
+            if (isAdmin) {
+                supabase.from('lobby').select('id').then(({ data }) => {
+                    if (data && data.length >= 1) {
+                        document.getElementById('startGameBtn').style.display = 'block';
+                    }
+                });
+            }
+        }
+    </script>
+</body>
+</html>
 
